@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cosmo-toolbox"
+version = "0.1.0"
+description = "General tools for computing statistics, modelling and running inference in galaxy clustering or lensing analysis."
+authors = [
+  { name="Mathilde Pinon" }
+]
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy",
+    "matplotlib",
+    "scipy",
+    "getdist",
+    "iminuit",
+    "emcee",
+    "h5py"
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

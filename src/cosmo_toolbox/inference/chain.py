@@ -1,0 +1,312 @@
+import os
+import time
+from pathlib import Path
+import logging
+import numpy as np
+from scipy import stats
+import matplotlib.pyplot as plt
+import h5py, json
+import emcee
+import shutil
+from getdist import plots, MCSamples
+
+
+class Chain():
+    """
+    Class to read chains generated with sunbird's inference module.
+    """
+    def __init__(self, data=None, discard=0, thin=1, nwalkers=None):
+        self.logger = logging.getLogger(__name__)
+        if data['samples'].ndim > 2:
+            samples = data['samples']
+            nsteps, nwalkers, ndim = data['samples'].shape
+        else:
+            if nwalkers is None:
+                raise ValueError('If data is flattened, nwalkers should be specified.')
+            nsteps = data['samples'].shape[0] // nwalkers
+            ndim = len(data['names'])
+            samples = data['samples'].reshape(nsteps, nwalkers, ndim)
+        #print(samples.shape)
+        samples = samples[discard:][::thin]
+        self.samples =  samples.reshape(-1, ndim)
+        self.nwalkers = nwalkers
+        self.nsteps = nsteps
+        self.ndim = ndim
+        #print(self.samples.shape)
+        #print('Number of unique samples', len(np.unique(self.samples[:, 0])))
+        #print('Number of samples', len(self.samples[:, 0]))
+        self.weights = None #data['weights']
+        self.names = data['names']
+        self.fixed_params = data['fixed_parameters']
+        self.ranges = data['ranges']
+        self.priors = data['priors']
+        #self.loglike = data['log_likelihood']
+        #self.max_likelihood = data['max_likelihood']
+        self.log_posterior = data['log_posterior'][discard:][::thin]
+        self.max_posterior = self.samples[self.log_posterior.argmax()]
+        #self.markers = data['markers']
+        self.labels = [data['labels'][n] for n in data['names']]
+        self.bestfit = self.get_bestfit()
+
+    @classmethod
+    def load(self, filename, **kwargs):
+        """
+        Load a chain from a file.
+
+        Args:
+            filename (str): path to the chain file.
+
+        Returns:
+            dict: dictionary containing the chain.
+        """
+        #try:
+        filename = Path(filename)
+        shutil.copy(filename,  filename.with_suffix(".tmp")) # copy to not crash the writer when reading
+        reader = emcee.backends.HDFBackend(filename.with_suffix(".tmp"), read_only=True)
+        #reader = emcee.backends.HDFBackend(filename, read_only=True)
+        samples = reader.get_chain(flat=False)
+        logp = reader.get_log_prob(flat=False)
+        with h5py.File(filename.with_suffix(".tmp"), "r", swmr=True) as f:
+            meta = f["metadata"]
+
+            names = [n.decode() for n in meta.attrs["names"]]
+            labels_list = [l.decode() for l in meta.attrs["labels"]]
+
+            data = {
+                "samples": samples,
+                "log_posterior": logp,
+                "names": names,
+                "labels": dict(zip(names, labels_list)),
+                "fixed_parameters": json.loads(meta.attrs["fixed_parameters"]),
+                "ranges": json.loads(meta.attrs["ranges"]),
+                "priors": json.loads(meta.attrs["priors"])
+            }
+        #except:
+        #    data = np.load(filename, allow_pickle=True).item()
+        return Chain(data, **kwargs)
+
+    @classmethod
+    def to_getdist(self, chain, add_derived=True, **kwargs):
+        """
+        Convert data to a GetDist MCSamples object.
+
+        Args:
+            data (dict): dictionary containing the chain data.
+
+        Returns:
+            MCSamples: GetDist MCSamples object.
+        """
+        settings={
+            'smooth_scale_2D': 1.5,
+            'fine_bins_2D': 400
+        }
+        mcsamples = MCSamples(
+            samples=chain.samples,
+            #weights=chain.weights,
+            names=chain.names,
+            ranges=chain.ranges,
+            labels=chain.labels,
+            settings=settings,
+            **kwargs,
+        )
+        if add_derived:
+            mcsamples = chain.add_derived_params(mcsamples)
+        return mcsamples
+    
+    def add_derived_params(self, mcsamples):
+        """
+        Add derived parameters to a MCSamples object.
+
+        Args:
+            mcsamples (MCSamples): GetDist MCSamples object.
+
+        Returns:
+            MCSamples: GetDist MCSamples object with derived parameters added.
+        """
+        if 'omega_m' in self.names:
+            omega_m_idx = self.names.index('omega_m')
+            hubble_idx = self.names.index('hubble')
+            Omega_m = self.samples[:, omega_m_idx] / self.samples[:, hubble_idx]**2
+            mcsamples.addDerived(Omega_m, name='Omega_m', label=r'$\Omega_m$')
+            if 'M_nu' in self.names:
+                M_nu_idx = self.names.index('M_nu')
+                h_idx = self.names.index('hubble')
+                Omega_nu = self.samples[:, M_nu_idx] / (93.14 * self.samples[:, h_idx]**2)
+                Omega_c = Omega_m - Omega_nu
+                mcsamples.addDerived(Omega_nu, name='Omega_nu', label=r'$\Omega_\nu$')
+                mcsamples.addDerived(Omega_c, name='Omega_c', label=r'$\Omega_{\rm c}$')
+        if 'omega_c' in self.names:
+            omega_c_idx = self.names.index('omega_c')
+            hubble_idx = self.names.index('hubble')
+            Omega_m = self.samples[:, omega_c_idx]
+            omega_m = self.samples[:, omega_c_idx] * self.samples[:, hubble_idx]**2
+            mcsamples.addDerived(Omega_m, name='Omega_m', label=r'$\Omega_m$')
+            mcsamples.addDerived(omega_m, name='omega_m', label=r'$\omega_m$')
+        return mcsamples
+
+    def get_bestfit(self, dist='posterior', stat='mean', add_derived=True):
+        """
+        Get the maximum a posterior point from a chain.
+
+        Parameters
+        ----------
+        dist : str, default='posterior'
+            Either 'posterior' or 'likelihood'.
+        stat : str, default='mean'
+            Statistics to return. Can be 'mean' or 'argmax' (maximum of ``dist``).
+
+        Returns
+        -------
+        best_fit : array
+            Array of shape ``self.samples.shape[1:]``.
+        """
+        if stat=='argmax':
+            max_point = self.max_posterior if dist == 'posterior' else self.max_likelihood
+            best_fit = {key: val for key, val in zip(self.names, max_point)}
+        elif stat=='mean':
+            mean_point = np.average(self.samples, axis=0, weights=self.weights)
+            best_fit = {key: val for key, val in zip(self.names, mean_point)}
+        if add_derived:
+            if 'omega_m' in self.names and 'hubble' in self.names:
+                best_fit['Omega_m'] = best_fit['omega_m'] / best_fit['hubble']**2
+                best_fit['Omega_c'] = best_fit['Omega_m'] # in our case, Omega_nu is 0
+            if 'omega_c' in self.names:
+                best_fit['Omega_m'] = best_fit['omega_c']
+                best_fit['omega_m'] = best_fit['Omega_m'] * best_fit['hubble']**2
+        best_fit.update(self.fixed_params)
+        return best_fit
+    
+    def get_std(self, dist='posterior'):
+        """
+        Get the maximum a posterior point from a chain.
+
+        Parameters
+        ----------
+        dist : str, default='posterior'
+            Either 'posterior' or 'likelihood'.
+
+        Returns
+        -------
+        std : array
+            Array of shape ``self.samples.shape[1:]``.
+        """
+        std_vals = np.std(self.samples, axis=0, ddof=1)
+        std_vals = {key: val for key, val in zip(self.names, std_vals)}
+        std_vals.update(self.fixed_params)
+        return std_vals
+    
+    def get_interval(self, param, nsigmas=1.):
+        """
+        Estimate n-sigma confidence interval(s).
+
+        Parameters
+        ----------
+        param : str
+            Name of the parameter for which to compute the confidence interval.
+
+        nsigmas : int
+            Return interval for this number of sigmas.
+
+        Returns
+        -------
+        interval : tuple
+            Tuple of lower and upper bounds (arrays of shape ``self.samples.shape[1:]``).
+        """
+        if param=='Omega_m':
+            if 'omega_m' in self.names:
+                omega_m_idx = self.names.index('omega_m')
+                hubble_idx = self.names.index('hubble')
+                sample = self.samples[:, omega_m_idx] / self.samples[:, hubble_idx]**2
+            elif 'omega_c' in self.names:
+                omega_c_idx = self.names.index('omega_c')
+                sample = self.samples[:, omega_c_idx] # no neutrinos
+        else:
+            sample = self.samples[:, self.names.index(param)]
+        if self.weights is None:
+            weights = np.ones_like(sample)
+        idx = np.argsort(sample)
+        x = sample[idx]
+        weights = weights[idx]
+        nquantile = stats.norm.cdf(nsigmas, loc=0, scale=1) - stats.norm.cdf(-nsigmas, loc=0, scale=1)
+        cdf = np.cumsum(weights)
+        cdf /= cdf[-1]
+        cdfpq = cdf + nquantile
+        ixmaxup = np.searchsorted(cdf, cdfpq, side='left')
+        mask = ixmaxup < len(x)
+        if not mask.any():
+            raise ValueError('Not enough samples ({:d}) for interval estimation'.format(x.size))
+        indices = np.array([np.flatnonzero(mask), ixmaxup[mask]])
+        xmin, xmax = x[indices]
+        argmin = np.argmin(xmax - xmin)
+        return (xmin[argmin], xmax[argmin])
+
+
+    def plot_triangle(self, save_fn=None, add_bestfit=False, show=False, **kwargs):
+        """Plot triangle plot
+        """
+        names = self.names
+        labels = [label.strip('$') for label in self.labels]
+        settings={
+            'smooth_scale_2D': 1,
+            'fine_bins_2D': 100
+        }
+        samples = MCSamples(samples=self.samples, names=names, labels=labels, ranges=self.ranges, settings=settings)
+        g = plots.get_single_plotter(width_inch=6, scaling=False, ratio=1)
+        g.settings.axis_marker_lw = 1.0
+        g.settings.axis_marker_ls = "--"
+        g.settings.title_limit_labels = False
+        g.settings.axis_marker_color = "k"
+        g.settings.legend_colored_text = True
+        g.settings.figure_legend_frame = False
+        g.settings.figure_legend_ncol = 1
+        g.settings.linewidth_contour = 1.0
+        g.settings.solid_colors = ['#2377e1', '#e03423', '#808080']
+        g.settings.line_styles = g.settings.solid_colors
+        g.triangle_plot(samples, **kwargs)
+        plt.gcf().align_ylabels()
+        bestfit = self.bestfit #self.samples[self.loglike.argmax()]
+        if add_bestfit:
+            params = kwargs['params'] if 'params' in kwargs else names
+            finished = []
+            ax_idx = 0
+            for i, param1 in enumerate(params):
+                for j, param2 in enumerate(params[::-1]):
+                    if param2 in finished: continue
+                    if param1 != param2:
+                        g.fig.axes[ax_idx].plot(bestfit[names.index(param1)], bestfit[names.index(param2)],
+                                                marker='*', ms=10.0, color='k', mew=1.0, mfc='w')
+                    ax_idx += 1
+                finished.append(param1)
+        if save_fn:
+            plt.savefig(save_fn, bbox_inches='tight')
+        if show:
+            plt.show()
+        plt.close()
+
+    def plot_trace(self, save_fn=None, show=False, nwalkers=500):
+        """Parameter trace plot
+        """
+        names = self.names
+        samples = self.samples.reshape(self.nsteps, self.nwalkers, self.ndim)
+        if nwalkers is None:
+            nwalkers = self.nwalkers
+        subset = np.random.choice(self.nwalkers, size=nwalkers, replace=False)
+        plot_samples = samples[:, subset, :]
+        fig, ax = plt.subplots(len(names), 1, figsize=(6, 1*len(names)))
+        for i, name in enumerate(names):
+            if name=='omega_b':
+                ax[i].plot(plot_samples[:, :, i]/plot_samples[:, :, 9]**2, alpha=10/self.nwalkers, c='C0')
+                ax[i].set_ylabel(r'$\Omega_b$')
+            else:
+                ax[i].plot(plot_samples[:, :, i], alpha=10/self.nwalkers, c='C0')
+                ax[i].set_ylabel(self.labels[i])
+            ax[i].set_xmargin(0)
+        ax[i].set_xlabel('Iteration')
+        plt.tight_layout()
+        fig.align_ylabels()
+        if save_fn:
+            self.logger.info(f'Saving {save_fn}')
+            plt.savefig(save_fn, bbox_inches='tight', dpi=300)
+        if show:
+            plt.show()
+        plt.close()
