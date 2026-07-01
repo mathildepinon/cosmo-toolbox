@@ -21,7 +21,7 @@ def create_shame(param, sim, num_mocks=4, old_beta=False, use_bias=True, GAB_nde
         _mergertime_factor = param['log_tmerger']
         _fkP = param['fkP']
         _fkM = param['fkM']
-        beta_lum = param['beta']
+        beta_lum = param['beta_lum']
         
     #### Transformation of fk, to avoid large values on high sigma_Mstell ####
     fkP = 2*_fkP * (0.075 + 1/(50*sigma_Mstell+2.353))

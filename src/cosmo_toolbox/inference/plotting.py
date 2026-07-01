@@ -1,12 +1,13 @@
-import matplotlib.pyplot as plt
 import numpy as np
+import matplotlib.pyplot as plt
 from getdist import plots
 from getdist.types import empty_dict
+from matplotlib.ticker import MaxNLocator
 
 from cosmo_toolbox.inference.chain import Chain
 
 
-def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=None, labels=None, param_limits=empty_dict, save_fn=None, return_g=False):
+def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=None, labels=None, title=None, param_limits=empty_dict, save_fn=None, return_g=False):
     if not isinstance(chains, list):
         chains = [chains]
 
@@ -21,7 +22,7 @@ def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=No
     chains_getdist = []
     for chain in chains:
         if isinstance(chain, Chain):
-            chains_getdist.append(Chain.to_getdist(chain))
+            chains_getdist.append(Chain.to_getdist(chain, params=params))
         else:
             chains_getdist.append(chain)
 
@@ -44,6 +45,8 @@ def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=No
     g.settings.alpha_filled_add = 0.7
     g.settings.alpha_factor_contour_lines = 1
     g.settings.alpha_factor_contour_lines = 1
+    g.settings.axis_tick_x_rotation = 45
+    g.settings.axis_tick_max_labels
     #g.settings.solid_colors = colors
     #g.settings.line_styles = g.settings.solid_colors
     g.triangle_plot(chains_getdist, params, legend_labels=labels, legend_loc='upper right', filled=True, colors=colors, contour_colors=colors, param_limits=param_limits)
@@ -52,7 +55,7 @@ def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=No
         finished = []
         ax_idx = 0
         if isinstance(bestfits, str):
-            bestfit = chain.get_bestfit(stat=bestfits)
+            bestfit = chain.get_bestfit(stat=bestfits, names=params)
         elif isinstance(bestfits, list):
             bestfit = bestfits[k]
         print('bestfit', bestfit)
@@ -68,9 +71,12 @@ def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=No
                                 g.fig.axes[ax_idx].axvline(truths[k][param1], color=colors[k], lw=0.7, ls='--')
                         if (param1 != param2) and (param2 in list(truths[k].keys())):
                             g.fig.axes[ax_idx].axhline(truths[k][param2], color=colors[k], lw=0.7, ls='--')
+                    #g.fig.axes[ax_idx].xaxis.set_major_locator(MaxNLocator(nbins=3, prune=None))
+                    #g.fig.axes[ax_idx].yaxis.set_major_locator(MaxNLocator(nbins=3, prune=None))
                     ax_idx += 1
                 finished.append(param1)
     plt.gcf().align_labels()
+    plt.suptitle(title, fontsize=14)
     if save_fn is not None:
         plt.savefig(save_fn, bbox_inches='tight', dpi=300)
     if return_g:

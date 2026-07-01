@@ -15,7 +15,7 @@ class Chain():
     """
     Class to read chains generated with sunbird's inference module.
     """
-    def __init__(self, data=None, discard=0, thin=1, nwalkers=None):
+    def __init__(self, data=None, discard=0, thin=1, nwalkers=None, derived=None):
         self.logger = logging.getLogger(__name__)
         if data['samples'].ndim > 2:
             samples = data['samples']
@@ -45,8 +45,9 @@ class Chain():
         self.log_posterior = data['log_posterior'][discard:][::thin]
         self.max_posterior = self.samples[self.log_posterior.argmax()]
         #self.markers = data['markers']
-        self.labels = [data['labels'][n] for n in data['names']]
+        self.labels = data['labels']
         self.bestfit = self.get_bestfit()
+        self._derived = derived if derived is not None else {}
 
     @classmethod
     def load(self, filename, **kwargs):
@@ -84,9 +85,8 @@ class Chain():
         #except:
         #    data = np.load(filename, allow_pickle=True).item()
         return Chain(data, **kwargs)
-
-    @classmethod
-    def to_getdist(self, chain, add_derived=True, **kwargs):
+    
+    def to_getdist(self, params=None, **kwargs):
         """
         Convert data to a GetDist MCSamples object.
 
@@ -100,51 +100,84 @@ class Chain():
             'smooth_scale_2D': 1.5,
             'fine_bins_2D': 400
         }
+        if params is None:
+            params = self.names
+
+        arrays = []
+        labels = []
+
+        for p in params:
+            arrays.append(self.get_param(p))
+            labels.append(self.labels.get(p, p))
+
+        samples = np.column_stack(arrays)
         mcsamples = MCSamples(
-            samples=chain.samples,
+            samples=samples,
             #weights=chain.weights,
-            names=chain.names,
-            ranges=chain.ranges,
-            labels=chain.labels,
-            settings=settings,
+            names=params,
+            ranges=self.ranges,
+            labels=labels,
+            #settings=settings,
             **kwargs,
         )
-        if add_derived:
-            mcsamples = chain.add_derived_params(mcsamples)
+        # if add_derived:
+        #     mcsamples = chain.add_derived_params(mcsamples)
         return mcsamples
     
-    def add_derived_params(self, mcsamples):
+    def get_param(self, name):
+        # sampled parameters
+        if name in self.names:
+            return self.samples[:, self.names.index(name)]
+
+        # fixed parameters
+        if name in self.fixed_params:
+            return np.full(len(self.samples), self.fixed_params[name])
+
+        # derived
+        if name in self._derived:
+            return self._derived[name](self)
+
+    
+    # def add_derived_params(self, mcsamples):
+    #     """
+    #     Add derived parameters to a MCSamples object.
+
+    #     Args:
+    #         mcsamples (MCSamples): GetDist MCSamples object.
+
+    #     Returns:
+    #         MCSamples: GetDist MCSamples object with derived parameters added.
+    #     """
+    #     if 'omega_matter' in self.names:
+    #         omega_m_idx = self.names.index('omega_matter')
+    #         hubble_idx = self.names.index('hubble')
+    #         omega_m_h2 = self.samples[:, omega_m_idx] * self.samples[:, hubble_idx]**2
+    #         mcsamples.addDerived(omega_m_h2, name='omega_matter_h2', label=r'$\omega_m$')
+    #     if 'omega_baryon_h2' in self.names:
+    #         omega_b_h2_idx = self.names.index('omega_baryon_h2')
+    #         hubble_idx = self.names.index('hubble')
+    #         omega_b = self.samples[:, omega_b_h2_idx] / self.samples[:, hubble_idx]**2
+    #         mcsamples.addDerived(omega_b, name='omega_baryon', label=r'$\Omega_b$')
+    #     return mcsamples
+    
+    def add_derived(self, name, func, label=None, range=None):
         """
-        Add derived parameters to a MCSamples object.
+        Add derived parameters.
 
-        Args:
-            mcsamples (MCSamples): GetDist MCSamples object.
-
-        Returns:
-            MCSamples: GetDist MCSamples object with derived parameters added.
+        Parameters
+        ----------
+        name: str
+            name of the derived parameter.
+        fn: callable
+            function to compute the derived parameter.
+        label: str
+            label for the derived parameter.
         """
-        if 'omega_m' in self.names:
-            omega_m_idx = self.names.index('omega_m')
-            hubble_idx = self.names.index('hubble')
-            Omega_m = self.samples[:, omega_m_idx] / self.samples[:, hubble_idx]**2
-            mcsamples.addDerived(Omega_m, name='Omega_m', label=r'$\Omega_m$')
-            if 'M_nu' in self.names:
-                M_nu_idx = self.names.index('M_nu')
-                h_idx = self.names.index('hubble')
-                Omega_nu = self.samples[:, M_nu_idx] / (93.14 * self.samples[:, h_idx]**2)
-                Omega_c = Omega_m - Omega_nu
-                mcsamples.addDerived(Omega_nu, name='Omega_nu', label=r'$\Omega_\nu$')
-                mcsamples.addDerived(Omega_c, name='Omega_c', label=r'$\Omega_{\rm c}$')
-        if 'omega_c' in self.names:
-            omega_c_idx = self.names.index('omega_c')
-            hubble_idx = self.names.index('hubble')
-            Omega_m = self.samples[:, omega_c_idx]
-            omega_m = self.samples[:, omega_c_idx] * self.samples[:, hubble_idx]**2
-            mcsamples.addDerived(Omega_m, name='Omega_m', label=r'$\Omega_m$')
-            mcsamples.addDerived(omega_m, name='omega_m', label=r'$\omega_m$')
-        return mcsamples
+        self._derived[name] = func
+        self.labels[name] = label if label is not None else name
+        self.ranges[name] = range if range is not None else (None, None)
 
-    def get_bestfit(self, dist='posterior', stat='mean', add_derived=True):
+    def get_bestfit(self, dist='posterior', stat='mean', names=None):
         """
         Get the maximum a posterior point from a chain.
 
@@ -160,19 +193,14 @@ class Chain():
         best_fit : array
             Array of shape ``self.samples.shape[1:]``.
         """
+        if names is None:
+            names = self.names
+        samples = {name: self.get_param(name) for name in names}
         if stat=='argmax':
-            max_point = self.max_posterior if dist == 'posterior' else self.max_likelihood
-            best_fit = {key: val for key, val in zip(self.names, max_point)}
+            max_posterior = self.samples[self.log_posterior.argmax()]
+            best_fit = {name: samples[name][max_posterior.argmax()] for name in names}
         elif stat=='mean':
-            mean_point = np.average(self.samples, axis=0, weights=self.weights)
-            best_fit = {key: val for key, val in zip(self.names, mean_point)}
-        if add_derived:
-            if 'omega_m' in self.names and 'hubble' in self.names:
-                best_fit['Omega_m'] = best_fit['omega_m'] / best_fit['hubble']**2
-                best_fit['Omega_c'] = best_fit['Omega_m'] # in our case, Omega_nu is 0
-            if 'omega_c' in self.names:
-                best_fit['Omega_m'] = best_fit['omega_c']
-                best_fit['omega_m'] = best_fit['Omega_m'] * best_fit['hubble']**2
+            best_fit = {name: np.average(samples[name]) for name in names}
         best_fit.update(self.fixed_params)
         return best_fit
     
@@ -212,16 +240,7 @@ class Chain():
         interval : tuple
             Tuple of lower and upper bounds (arrays of shape ``self.samples.shape[1:]``).
         """
-        if param=='Omega_m':
-            if 'omega_m' in self.names:
-                omega_m_idx = self.names.index('omega_m')
-                hubble_idx = self.names.index('hubble')
-                sample = self.samples[:, omega_m_idx] / self.samples[:, hubble_idx]**2
-            elif 'omega_c' in self.names:
-                omega_c_idx = self.names.index('omega_c')
-                sample = self.samples[:, omega_c_idx] # no neutrinos
-        else:
-            sample = self.samples[:, self.names.index(param)]
+        sample = self.samples[:, self.names.index(param)]
         if self.weights is None:
             weights = np.ones_like(sample)
         idx = np.argsort(sample)
@@ -283,10 +302,10 @@ class Chain():
             plt.show()
         plt.close()
 
-    def plot_trace(self, save_fn=None, show=False, nwalkers=500):
+    def plot_trace(self, save_fn=None, show=False, nwalkers=500, names=None):
         """Parameter trace plot
         """
-        names = self.names
+        names = self.names if names is None else names
         samples = self.samples.reshape(self.nsteps, self.nwalkers, self.ndim)
         if nwalkers is None:
             nwalkers = self.nwalkers
@@ -294,8 +313,10 @@ class Chain():
         plot_samples = samples[:, subset, :]
         fig, ax = plt.subplots(len(names), 1, figsize=(6, 1*len(names)))
         for i, name in enumerate(names):
-            if name=='omega_b':
-                ax[i].plot(plot_samples[:, :, i]/plot_samples[:, :, 9]**2, alpha=10/self.nwalkers, c='C0')
+            if name=='omega_baryon':
+                omega_b_h2_idx = self.names.index('omega_baryon_h2')
+                hubble_idx = self.names.index('hubble')
+                ax[i].plot(plot_samples[:, :, omega_b_h2_idx]/plot_samples[:, :, hubble_idx]**2, alpha=10/self.nwalkers, c='C0')
                 ax[i].set_ylabel(r'$\Omega_b$')
             else:
                 ax[i].plot(plot_samples[:, :, i], alpha=10/self.nwalkers, c='C0')

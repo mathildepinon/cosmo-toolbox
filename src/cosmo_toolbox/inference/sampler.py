@@ -18,9 +18,10 @@ class EmceeSampler(BaseSampler):
         priors,
         ranges: Optional[Dict[str, tuple]] = {},
         labels: Dict[str, str] = {},
-        fixed_parameters: Dict[str, float] = {}
+        fixed_parameters: Dict[str, float] = {},
+        only_prior: str = False
     ):
-        super().__init__(observation, precision_matrix, theory_model, priors, ranges, labels, fixed_parameters)
+        super().__init__(observation, precision_matrix, theory_model, priors, ranges, labels, fixed_parameters, only_prior=only_prior)
         self.logger.info('Initializing EmceeSampler.')
         self.theory_model = theory_model if isinstance(theory_model, Iterable) else [theory_model]
 
@@ -70,7 +71,7 @@ class EmceeSampler(BaseSampler):
         """
         prediction = []
         for model in self.theory_model:
-            pred = model(*theta)
+            pred = model(theta)
             prediction.append(pred)
         prediction = np.concatenate(prediction, axis=-1)
         return prediction
@@ -86,6 +87,8 @@ class EmceeSampler(BaseSampler):
         """
         params = self.fill_params_batch(theta) if len(theta.shape) > 1 else self.fill_params(theta)
         prediction = self.get_model_prediction(params)
+        if self.only_prior:
+            return np.all(np.isnan(prediction), axis=-1)
         mask_infinite = ~np.all(np.isfinite(prediction), axis=-1)
         # if np.any(mask_infinite):
         #     self.logger.warning('Encountered infinite values in the prediction, setting the log-likelihood to -inf.')
@@ -129,9 +132,12 @@ class EmceeSampler(BaseSampler):
             float: log posterior probability
         """
         lp = self.log_prior(theta)
+        ll = self.log_likelihood(theta)
         if not np.isfinite(lp):
             return -np.inf
-        return lp + self.log_likelihood(theta)
+        if self.only_prior:
+            return lp
+        return lp + ll
 
     def log_probability_batch(self, thetas):
         """Batch log probability function
@@ -144,6 +150,10 @@ class EmceeSampler(BaseSampler):
         """
         log_prior = self.log_prior(thetas)
         log_like = self.log_likelihood(thetas)
+        if self.only_prior:
+            mask = log_like
+            log_prior[mask] = -np.inf
+            return log_prior
         return log_prior + log_like
 
     def init_params(self, n=1, seed=0):

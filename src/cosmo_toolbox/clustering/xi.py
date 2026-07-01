@@ -149,7 +149,8 @@ def compute_xi_subboxes(sim, n=None, prop=None, nsubboxes=27, n_mubin=40, los='z
     pos_rsd = dict()
     box = dict()
 
-    pos_randoms = generate_random_catalog(size=100*len(pos), boxsize=(boxsize,)*3, seed=0)
+    if corr_type=='auto':
+        pos_randoms = generate_random_catalog(size=100*len(pos), boxsize=(boxsize,)*3, seed=0)
     
     for l in los:
         pos_rsd[l] = apply_rsd(pos, vel, sim.Cosmology, los=l, boxsize=boxsize) # NB: rotates positions so that los is along z-axis
@@ -169,7 +170,8 @@ def compute_xi_subboxes(sim, n=None, prop=None, nsubboxes=27, n_mubin=40, los='z
         subbox = np.array(box[l])/n3
         print('subbox size', subbox)
         idx = which_subbox(pos_rsd[l], box[l], subbox)
-        idx_ran = which_subbox(pos_randoms, box[l], subbox)
+        if corr_type=='auto':
+            idx_ran = which_subbox(pos_randoms, box[l], subbox)
 
         xi_sub = dict(r=None, xi_l0=list(), xi_l2=list(), xi_l4=list(),
                       npairs=list(), mu_bins=None, norm=list(),
@@ -184,7 +186,7 @@ def compute_xi_subboxes(sim, n=None, prop=None, nsubboxes=27, n_mubin=40, los='z
                 xi['N1'] = len(pos_rsd[l])
                 xi['N2'] = len(pos_rsd_sub)
                 #xi = bacco.statistics.compute_multipoles(pos_rsd[l], box[l], **corrfunc_kwargs, **kwargs)         
-            else: # currently only implemented with code=pycorr
+            elif corr_type=='auto': # currently only implemented with code=pycorr
                 #xi = bacco.statistics.compute_multipoles(pos_rsd_sub, boxsize, **corrfunc_kwargs, **kwargs)
                 mask = (idx_ran==i)
                 pos_randoms_sub = pos_randoms[mask]

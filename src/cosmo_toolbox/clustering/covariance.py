@@ -137,9 +137,12 @@ def plot_xi_ds_corrcoef(cov, s, r, ells=(0, 2, 4), norm=None, save_fn=None):
 
     for i in range(nells+1):
         for j in range(nells+1):
+            print(i, j)
             ax = lax[nells-i][j]
-            s1 = s2 = s
-            ns1 = ns2 = ns
+            s1 = np.copy(s)
+            s2 = np.copy(s)
+            ns1 = np.copy(ns)
+            ns2 = np.copy(ns)
             if (i<nells) & (j<nells):
                 text = r'{} $\times$ {}'.format(r'$\ell={}$'.format(ells[j % nells]), r'$\ell={}$'.format(ells[i]))
             if i==nells:
@@ -154,17 +157,42 @@ def plot_xi_ds_corrcoef(cov, s, r, ells=(0, 2, 4), norm=None, save_fn=None):
                     text = r'{} $\times$ {}'.format(r'$\Delta \Sigma$', r'$\ell={}$'.format(ells[i]))
             if (i==nells) and (j==nells):
                 text = r'{} $\times$ {}'.format(r'$\Delta \Sigma$', r'$\Delta \Sigma$')
+            print(len(s1), len(s2))
+            print(corrcoef[i*ns1:(i+1)*ns1,j*ns2:(j+1)*ns2].T.shape)
             mesh = ax.pcolor(s1, s2, corrcoef[i*ns1:(i+1)*ns1,j*ns2:(j+1)*ns2].T, norm=norm, cmap=plt.get_cmap('RdBu'))
             ax.set_xscale('log')
             ax.set_yscale('log')
             if i>0: ax.xaxis.set_visible(False)
-            else: ax.set_xlabel(r'$s$  [$h^{-1}$Mpc]')
+            else: 
+                if j==nells:
+                    ax.set_xlabel(r'$r_{\rm p}$  [$h^{-1}$Mpc]')
+                else:
+                    ax.set_xlabel(r'$s$  [$h^{-1}$Mpc]')
             if j>0: ax.yaxis.set_visible(False)
-            else: ax.set_ylabel(r'$s$  [$h^{-1}$Mpc]')
+            else: 
+                if i==nells:
+                    ax.set_ylabel(r'$r_{\rm p}$  [$h^{-1}$Mpc]')
+                else:
+                    ax.set_ylabel(r'$s$  [$h^{-1}$Mpc]')
             props = dict(facecolor='white', alpha=0.5, edgecolor='white', boxstyle="Round, pad=0.2")
             ax.text(0.5, 0.95, text, horizontalalignment='center', verticalalignment='top', transform=ax.transAxes, color='black', fontsize=10, bbox=props)
             ax.grid(False)
-            ax.set_aspect('equal')
+            srange = np.log(np.max(s)/np.min(s))
+            rrange = np.log(np.max(r)/np.min(r))
+            axratio = srange/rrange
+            # if (i<nells):
+            #     if j<nells:
+            #         ax.set_aspect('equal')
+            #     if j==nells:
+            #         ax.set_aspect(axratio)
+            # if (j<nells):
+            #     if i<nells:
+            #         ax.set_aspect('equal')
+            #     if i==nells:
+            #         ax.set_aspect(1/axratio)
+            # if (i==nells) and (j==nells):
+            #     ax.set_aspect('equal')
+                
         
     fig.subplots_adjust(left=0.15, right=0.85, bottom=0.15)
     cbar_ax = fig.add_axes([0.875, 0.15, 0.02, 0.8])

@@ -31,6 +31,8 @@ class BaseSampler:
         self.ndim = len(self.priors.keys()) - len(self.fixed_parameters.keys())
         self.logger.info(f'Free parameters: {[key for key in priors.keys() if key not in fixed_parameters.keys()]}')
         self.logger.info(f'Fixed parameters: {[key for key in priors.keys() if key in fixed_parameters.keys()]}')
+        for key, val in kwargs.items():
+            setattr(self, key, val)
 
     def save_chain(self, save_fn, metadata=None):
         """Save the chain to a file
