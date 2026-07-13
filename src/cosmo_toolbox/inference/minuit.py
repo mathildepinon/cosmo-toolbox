@@ -119,7 +119,7 @@ class MinuitProfiler:
         """
         prediction = []
         for model in self.theory_model:
-            pred = model(*theta)
+            pred = model(theta)
             prediction.append(pred)
         prediction = np.concatenate(prediction, axis=-1)
         return prediction

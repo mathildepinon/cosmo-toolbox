@@ -219,3 +219,96 @@ def compute_xi_subboxes(sim, n=None, prop=None, nsubboxes=27, n_mubin=40, los='z
             res = res[0]
 
     return res
+
+
+def compute_xi_subbox(sim, n=None, prop=None, subbox=None, n_mubin=40, los='z', corr_type='cross', ap=False, ap_cosmo='DESI_1perCent_As', 
+                      code='bacco', **kwargs):
+
+    try: 
+        bacco.configuration.update({'physics': {'growth_method': 'reps'}}) # bacco2, needed for AP cosmology with massive neutrinos
+    except:
+        load_config() # original bacco
+
+    boxsize = sim.header["BoxSize"]
+
+    if hasattr(sim, 'sub'):
+        galaxies = sim.sub
+    elif hasattr(sim, 'galaxies'):
+        galaxies = sim.galaxies
+    else:
+        raise ValueError('No galaxies or sub-halos found in simulation.')
+
+    mask = create_mask(sim, prop=galaxies[prop], n=n, return_cut=False)
+    pos = galaxies['pos'][mask]
+    vel = galaxies['vel'][mask]
+
+    print('ngal', len(pos))
+
+    corrfunc_kwargs = dict(n_mubin=n_mubin, order=(0, 2, 4), method='Corrfunc', nthreads=4)
+
+    los_idx = {'x': 0, 'y': 1, 'z': 2}
+
+    if los=='combined':
+        los = list(los_idx.keys())
+    elif los in list(los_idx.keys()):
+        los = list(los)
+    else:
+        raise ValueError(f'Invalid los: {los}, should be one of `x`, `y`, `z`, `combined`.')
+    
+    print('los', los)
+    
+    res = list()
+    pos_rsd = dict()
+    box = dict()
+
+    if corr_type=='auto':
+        pos_randoms = generate_random_catalog(size=100*len(pos), boxsize=(boxsize,)*3, seed=0)
+    
+    for l in los:
+        pos_rsd[l] = apply_rsd(pos, vel, sim.Cosmology, los=l, boxsize=boxsize) # NB: rotates positions so that los is along z-axis
+
+        # AP effect
+        if ap:
+            module = __import__('bacco.cosmology.parameters', fromlist=[ap_cosmo])
+            cosmo = Cosmology(**getattr(bacco.cosmology.parameters, ap_cosmo))
+            cosmo.set_expfactor(sim.Cosmology.expfactor)
+            ap_params = AP_params(cosmo_original=sim.Cosmology, cosmo_target=cosmo, h_units=True, ztarget=1.0/cosmo.expfactor-1, return_for_target=False)
+            print('Applying AP distortion parameters:', ap_params)
+            pos_rsd[l], box[l] = _AP_params(pos_rsd[l], ap_params, boxsize, zspace_axis=2)
+        else:
+            box[l] = boxsize
+
+    for l in los:
+        print('subbox size', subbox)
+
+        xi_sub = dict(r=None, xi_l0=list(), xi_l2=list(), xi_l4=list(),
+                      npairs=list(), mu_bins=None, norm=list(),
+                      N1=list(), N2=list())
+
+        mask = (which_subbox(pos_rsd[l], box[l], subbox)==0)
+        pos_rsd_sub = pos_rsd[l][mask]
+        if corr_type=='cross':
+            xi = bacco.statistics.compute_cross_multipoles(pos_rsd[l], pos_rsd_sub, box[l], **corrfunc_kwargs, **kwargs)
+            xi['N1'] = len(pos_rsd[l])
+            xi['N2'] = len(pos_rsd_sub)
+            #xi = bacco.statistics.compute_multipoles(pos_rsd[l], box[l], **corrfunc_kwargs, **kwargs)         
+        elif corr_type=='auto': # to do
+            pass
+        xi_sub['r'] = xi['r']
+        for ell in (0, 2, 4):
+            xi_sub['xi_l{:1d}'.format(ell)] = xi['xi_l{:1d}'.format(ell)]
+        for key in ['npairs', 'norm', 'N1', 'N2']:
+            if key in xi.keys():
+                xi_sub[key] = xi[key]
+        if 'mu_bins' in xi.keys():
+            xi_sub['mu_bins'] = xi['mu_bins']
+
+        res.append(xi_sub)
+
+    if isinstance(res, list):
+        if len(res) > 1:
+            res = compute_avg_xi(res)
+        else:
+            res = res[0]
+
+    return res

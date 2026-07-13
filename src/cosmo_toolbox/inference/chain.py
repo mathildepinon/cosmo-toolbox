@@ -130,12 +130,15 @@ class Chain():
             return self.samples[:, self.names.index(name)]
 
         # fixed parameters
-        if name in self.fixed_params:
+        elif name in self.fixed_params:
             return np.full(len(self.samples), self.fixed_params[name])
 
         # derived
-        if name in self._derived:
+        elif name in self._derived:
             return self._derived[name](self)
+        
+        else:
+            raise ValueError(f'Parameter {name} not found in chain. If not sampled or fixed, you can add it as a derived parameter using `add_derived` method.')
 
     
     # def add_derived_params(self, mcsamples):
@@ -159,8 +162,24 @@ class Chain():
     #         omega_b = self.samples[:, omega_b_h2_idx] / self.samples[:, hubble_idx]**2
     #         mcsamples.addDerived(omega_b, name='omega_baryon', label=r'$\Omega_b$')
     #     return mcsamples
+
+    def get(self, name):
+        """
+        Get parameter values by name.
+
+        Parameters
+        ----------
+        name: str
+            name of the parameter.
+
+        Returns
+        -------
+        param_values: array
+            array of shape ``self.samples.shape[0]``.
+        """
+        return self.get_param(name)
     
-    def add_derived(self, name, func, label=None, range=None):
+    def add_derived(self, name, label=None, range=None):
         """
         Add derived parameters.
 
@@ -173,8 +192,13 @@ class Chain():
         label: str
             label for the derived parameter.
         """
+        from cosmo_toolbox.cosmology import derived_parameters
+        all_params = self.names + list(self.fixed_params.keys()) + list(self._derived.keys())
+        func = lambda x: getattr(derived_parameters, name)(**{key: x.get(key) for key in all_params})
+        if label is None:
+            label = derived_parameters.labels[name]
         self._derived[name] = func
-        self.labels[name] = label if label is not None else name
+        self.labels[name] = label
         self.ranges[name] = range if range is not None else (None, None)
 
     def get_bestfit(self, dist='posterior', stat='mean', names=None):
@@ -260,16 +284,17 @@ class Chain():
         return (xmin[argmin], xmax[argmin])
 
 
-    def plot_triangle(self, save_fn=None, add_bestfit=False, show=False, **kwargs):
+    def plot_triangle(self, save_fn=None, add_bestfit=False, names=None, show=False, **kwargs):
         """Plot triangle plot
         """
-        names = self.names
-        labels = [label.strip('$') for label in self.labels]
+        names = names if names is not None else self.names
+        labels = [label.strip('$') for label in [self.labels[name] for name in names]]
         settings={
             'smooth_scale_2D': 1,
             'fine_bins_2D': 100
         }
-        samples = MCSamples(samples=self.samples, names=names, labels=labels, ranges=self.ranges, settings=settings)
+        samples = self.to_getdist(params=names)
+        #samples = MCSamples(samples=self.samples, names=names, labels=labels, ranges=self.ranges, settings=settings)
         g = plots.get_single_plotter(width_inch=6, scaling=False, ratio=1)
         g.settings.axis_marker_lw = 1.0
         g.settings.axis_marker_ls = "--"
@@ -283,7 +308,7 @@ class Chain():
         g.settings.line_styles = g.settings.solid_colors
         g.triangle_plot(samples, **kwargs)
         plt.gcf().align_ylabels()
-        bestfit = self.bestfit #self.samples[self.loglike.argmax()]
+        bestfit = self.get_bestfit(names=names)
         if add_bestfit:
             params = kwargs['params'] if 'params' in kwargs else names
             finished = []
@@ -292,7 +317,7 @@ class Chain():
                 for j, param2 in enumerate(params[::-1]):
                     if param2 in finished: continue
                     if param1 != param2:
-                        g.fig.axes[ax_idx].plot(bestfit[names.index(param1)], bestfit[names.index(param2)],
+                        g.fig.axes[ax_idx].plot(bestfit[param1], bestfit[param2],
                                                 marker='*', ms=10.0, color='k', mew=1.0, mfc='w')
                     ax_idx += 1
                 finished.append(param1)
