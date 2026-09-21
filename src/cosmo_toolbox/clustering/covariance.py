@@ -1,3 +1,4 @@
+import copy
 import numpy as np
 import bacco
 from bacco import Cosmology
@@ -123,43 +124,38 @@ def plot_xi_ds_corrcoef(cov, s, r, ells=(0, 2, 4), norm=None, save_fn=None):
     stddev = np.sqrt(np.diag(cov).real)
     corrcoef = cov / stddev[:, None] / stddev[None, :]
 
-    ns = len(s)
-    nr = len(r)
     nells = len(ells)
 
     from matplotlib import pyplot as plt
     from matplotlib import colors
 
     plt.rcParams["figure.autolayout"] = False
-    fig, lax = plt.subplots(nrows=nells+1, ncols=nells+1, sharex=False, sharey=False, figsize=(5.5, 5), squeeze=False)
+    fig, lax = plt.subplots(nrows=nells+1, ncols=nells+1, sharex='col', sharey='row', figsize=(5.5, 5), squeeze=False)
 
     norm = colors.TwoSlopeNorm(vmin=-1, vcenter=0., vmax=1) if norm is None else norm
 
     for i in range(nells+1):
         for j in range(nells+1):
-            print(i, j)
             ax = lax[nells-i][j]
-            s1 = np.copy(s)
-            s2 = np.copy(s)
-            ns1 = np.copy(ns)
-            ns2 = np.copy(ns)
+            s1 = copy.deepcopy(s)
+            s2 = copy.deepcopy(s)
+            ns1_0 = len(s1)
+            ns2_0 = len(s2)
             if (i<nells) & (j<nells):
                 text = r'{} $\times$ {}'.format(r'$\ell={}$'.format(ells[j % nells]), r'$\ell={}$'.format(ells[i]))
             if i==nells:
-                s1 = r
-                ns1 = nr
+                s1 = copy.deepcopy(r)
                 if j!=nells:
                     text = r'{} $\times$ {}'.format(r'$\ell={}$'.format(ells[j % (nells+1)]), r'$\Delta \Sigma$')
             if j==nells:
-                s2 = r
-                ns2 = nr
+                s2 = copy.deepcopy(r)
                 if i!=nells:
                     text = r'{} $\times$ {}'.format(r'$\Delta \Sigma$', r'$\ell={}$'.format(ells[i]))
             if (i==nells) and (j==nells):
                 text = r'{} $\times$ {}'.format(r'$\Delta \Sigma$', r'$\Delta \Sigma$')
-            print(len(s1), len(s2))
-            print(corrcoef[i*ns1:(i+1)*ns1,j*ns2:(j+1)*ns2].T.shape)
-            mesh = ax.pcolor(s1, s2, corrcoef[i*ns1:(i+1)*ns1,j*ns2:(j+1)*ns2].T, norm=norm, cmap=plt.get_cmap('RdBu'))
+            ns1 = len(s1)
+            ns2 = len(s2)
+            mesh = ax.pcolor(s2, s1, corrcoef[i*ns1_0:i*ns1_0+ns1, j*ns2_0:j*ns2_0+ns2], norm=norm, cmap=plt.get_cmap('RdBu'))
             ax.set_xscale('log')
             ax.set_yscale('log')
             if i>0: ax.xaxis.set_visible(False)
@@ -177,9 +173,9 @@ def plot_xi_ds_corrcoef(cov, s, r, ells=(0, 2, 4), norm=None, save_fn=None):
             props = dict(facecolor='white', alpha=0.5, edgecolor='white', boxstyle="Round, pad=0.2")
             ax.text(0.5, 0.95, text, horizontalalignment='center', verticalalignment='top', transform=ax.transAxes, color='black', fontsize=10, bbox=props)
             ax.grid(False)
-            srange = np.log(np.max(s)/np.min(s))
-            rrange = np.log(np.max(r)/np.min(r))
-            axratio = srange/rrange
+            # srange = np.log(np.max(s)/np.min(s))
+            # rrange = np.log(np.max(r)/np.min(r))
+            # axratio = srange/rrange
             # if (i<nells):
             #     if j<nells:
             #         ax.set_aspect('equal')

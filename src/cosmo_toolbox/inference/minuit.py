@@ -16,7 +16,10 @@ class MinuitProfiler:
         labels: Dict[str, str] = {},
         fixed_params: Dict[str, float] = {},
         start: Dict[str, float] = None,
-        params_covariance: np.ndarray[float] = None
+        params_covariance: np.ndarray[float] = None,
+        run_simplex: bool = True,
+        run_hesse: bool = True,
+        tol: float = 0.1
     ):
         self.theory_model = theory_model if isinstance(theory_model, Iterable) else [theory_model]
         self.fixed_params = fixed_params
@@ -28,6 +31,9 @@ class MinuitProfiler:
         self.ndof = len(self.observation) - len(self.varied_params)
         self.params_covariance = params_covariance
         self.start = start
+        self.run_simplex = run_simplex
+        self.run_hesse = run_hesse
+        self.tol = tol
         self.logger = logging.getLogger('MinuitProfiler')
         self.logger.info('Initializing MinuitProfiler.')
         self.logger.info(f'Free parameters: {self.varied_params}')
@@ -46,19 +52,22 @@ class MinuitProfiler:
                  for key in self.varied_params}
         return start
 
-    def _minimize_one(self, start):
+    def _minimize_one(self, start, ncall=None, iterate=5):
         t0 = time.time()
         profile = {}
         minuit = Minuit(self.log_likelihood_minuit, **start, **self.minuit_params)
+        minuit.tol = self.tol
         for param in start.keys():
             minuit.limits[param] = (self.ranges[param][0], self.ranges[param][1])
         minuit.errordef = Minuit.LIKELIHOOD
         if self.params_covariance is not None:
             for i in range(len(self.varied_params)):
                 minuit.errors[i] = np.sqrt(self.params_covariance[i, i])
-        minuit.simplex()
-        minuit.migrad()
-        minuit.hesse()
+        if self.run_simplex:
+            minuit.simplex()
+        minuit.migrad(ncall=ncall, iterate=iterate, use_simplex=self.run_simplex)
+        if self.run_hesse:
+            minuit.hesse()
         #bestfit = {param: minuit.values[param] for param in self.varied_params}
         #errors = {param: minuit.errors[param] for param in self.varied_params}
         #chi2 = self.log_likelihood(list(bestfit.values()))
