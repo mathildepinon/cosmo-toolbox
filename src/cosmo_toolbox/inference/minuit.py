@@ -65,7 +65,7 @@ class MinuitProfiler:
                 minuit.errors[i] = np.sqrt(self.params_covariance[i, i])
         if self.run_simplex:
             minuit.simplex()
-        minuit.migrad(ncall=ncall, iterate=iterate, use_simplex=self.run_simplex)
+        minuit.migrad(ncall=ncall, iterate=iterate)
         if self.run_hesse:
             minuit.hesse()
         #bestfit = {param: minuit.values[param] for param in self.varied_params}

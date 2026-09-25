@@ -78,9 +78,12 @@ def compute_SVD_prec(cov, nkeep):
     return prec_svd
 
 
-def plot_xi_corrcoef(cov, s, ells=(0, 2, 4), norm=None, save_fn=None):
+def plot_xi_corrcoef(cov, s, ells=(0, 2, 4), norm=None, save_fn=None, raw_cov=False):
     stddev = np.sqrt(np.diag(cov).real)
-    corrcoef = cov / stddev[:, None] / stddev[None, :]
+    if raw_cov:
+        corrcoef = cov
+    else:
+     corrcoef = cov / stddev[:, None] / stddev[None, :]
 
     ns = len(s)
     nells = len(ells)
