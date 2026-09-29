@@ -19,7 +19,8 @@ class MinuitProfiler:
         params_covariance: np.ndarray[float] = None,
         run_simplex: bool = True,
         run_hesse: bool = True,
-        tol: float = 0.1
+        tol: float = 0.1,
+        strategy: int = 1
     ):
         self.theory_model = theory_model if isinstance(theory_model, Iterable) else [theory_model]
         self.fixed_params = fixed_params
@@ -34,6 +35,7 @@ class MinuitProfiler:
         self.run_simplex = run_simplex
         self.run_hesse = run_hesse
         self.tol = tol
+        self.strategy = strategy
         self.logger = logging.getLogger('MinuitProfiler')
         self.logger.info('Initializing MinuitProfiler.')
         self.logger.info(f'Free parameters: {self.varied_params}')
@@ -42,13 +44,14 @@ class MinuitProfiler:
         self.minuit_params = {}
         self.minuit_params['name'] = self.varied_params
 
-    def get_start(self, limits=None):
+    def get_start(self, limits=None, seed=0):
         if self.start is not None:
             start = {key: self.start[key]for key in self.varied_params}
             return start
         if limits is None:
             limits = self.ranges
-        start = {key: np.random.uniform(limits[key][0], limits[key][1])
+        rng = np.random.default_rng(seed)
+        start = {key: rng.uniform(limits[key][0], limits[key][1])
                  for key in self.varied_params}
         return start
 
@@ -56,7 +59,9 @@ class MinuitProfiler:
         t0 = time.time()
         profile = {}
         minuit = Minuit(self.log_likelihood_minuit, **start, **self.minuit_params)
+        print(minuit.errors)
         minuit.tol = self.tol
+        minuit.strategy = self.strategy
         for param in start.keys():
             minuit.limits[param] = (self.ranges[param][0], self.ranges[param][1])
         minuit.errordef = Minuit.LIKELIHOOD
