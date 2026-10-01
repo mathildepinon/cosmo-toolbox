@@ -60,30 +60,49 @@ class Chain():
         Returns:
             dict: dictionary containing the chain.
         """
-        #try:
         filename = Path(filename)
-        shutil.copy(filename,  filename.with_suffix(".tmp")) # copy to not crash the writer when reading
-        reader = emcee.backends.HDFBackend(filename.with_suffix(".tmp"), read_only=True)
-        #reader = emcee.backends.HDFBackend(filename, read_only=True)
-        samples = reader.get_chain(flat=False)
-        logp = reader.get_log_prob(flat=False)
-        with h5py.File(filename.with_suffix(".tmp"), "r", swmr=True) as f:
-            meta = f["metadata"]
+        chain_files = sorted(
+            chain_file
+            for chain_file in filename.parent.glob(f"{filename.name}.chain_*")
+            if not chain_file.name.endswith(".tmp")
+        )
+        if not chain_files and filename.exists():
+            chain_files = [filename]
+        if not chain_files:
+            raise FileNotFoundError(f"No chain backend found for {filename}")
 
-            names = [n.decode() for n in meta.attrs["names"]]
-            labels_list = [l.decode() for l in meta.attrs["labels"]]
+        samples_by_chain = []
+        logp_by_chain = []
+        data = None
+        for chain_file in chain_files:
+            temporary_file = Path(f"{chain_file}.tmp")
+            shutil.copy2(chain_file, temporary_file)
+            try:
+                reader = emcee.backends.HDFBackend(temporary_file, read_only=True)
+                samples_by_chain.append(reader.get_chain(flat=False))
+                logp_by_chain.append(reader.get_log_prob(flat=False))
+                with h5py.File(temporary_file, "r", swmr=True) as f:
+                    meta = f["metadata"]
+                    names = [n.decode() for n in meta.attrs["names"]]
+                    labels_list = [l.decode() for l in meta.attrs["labels"]]
+                    chain_data = {
+                        "names": names,
+                        "labels": dict(zip(names, labels_list)),
+                        "fixed_parameters": json.loads(meta.attrs["fixed_parameters"]),
+                        "ranges": json.loads(meta.attrs["ranges"]),
+                        "priors": json.loads(meta.attrs["priors"]),
+                    }
+            finally:
+                temporary_file.unlink(missing_ok=True)
+            if data is None:
+                data = chain_data
+            elif chain_data["names"] != data["names"]:
+                raise ValueError("Chain backend files contain different parameters")
 
-            data = {
-                "samples": samples,
-                "log_posterior": logp,
-                "names": names,
-                "labels": dict(zip(names, labels_list)),
-                "fixed_parameters": json.loads(meta.attrs["fixed_parameters"]),
-                "ranges": json.loads(meta.attrs["ranges"]),
-                "priors": json.loads(meta.attrs["priors"])
-            }
-        #except:
-        #    data = np.load(filename, allow_pickle=True).item()
+        if any(samples.shape[0] != samples_by_chain[0].shape[0] for samples in samples_by_chain):
+            raise ValueError("Chain backend files have different iteration counts")
+        data["samples"] = np.concatenate(samples_by_chain, axis=1)
+        data["log_posterior"] = np.concatenate(logp_by_chain, axis=1)
         return Chain(data, **kwargs)
     
     def to_getdist(self, params=None, **kwargs):
