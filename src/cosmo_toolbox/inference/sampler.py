@@ -1,4 +1,5 @@
 import os
+import shutil
 import emcee
 import h5py
 import logging
@@ -177,13 +178,47 @@ class EmceeSampler(BaseSampler):
                 continue
         return params
     
+    def _get_local_backend_path(self, save_fn, local_scratch_dir):
+        """Map a (possibly network-mounted) save_fn to a path on local scratch disk.
+
+        Writing the HDF5 backend directly to a network filesystem (e.g. NFS) can
+        corrupt its internal B-tree metadata under frequent chunked writes
+        (observed as `OSError: Can't synchronously write data (wrong B-tree
+        signature)`). Instead, the backend is written to local disk and synced
+        back to `save_fn` periodically and at the end of the run.
+        """
+        if local_scratch_dir is None:
+            return save_fn
+        try:
+            os.makedirs(local_scratch_dir, exist_ok=True)
+        except OSError as err:
+            self.logger.warning(
+                f"Could not create local scratch dir {local_scratch_dir} ({err}); "
+                "writing HDF5 backend directly to save_fn instead."
+            )
+            return save_fn
+        return os.path.join(local_scratch_dir, os.path.basename(save_fn))
+
+    def _sync_backend(self, local_fn, save_fn):
+        """Atomically copy the local HDF5 backend file to its final destination."""
+        if local_fn is None or save_fn is None or local_fn == save_fn:
+            return
+        tmp_fn = str(save_fn) + ".tmp"
+        shutil.copy2(local_fn, tmp_fn)
+        os.replace(tmp_fn, save_fn)
+
     def __call__(self, nwalkers=4, niter=1000, burnin=500, check_every=100, thin_by=10,
-        vectorize=False, moves=None, save_fn=None):
+        vectorize=False, moves=None, save_fn=None, local_scratch_dir=None):
         """Run the MCMC sampler
 
         Args:
             nwalkers (int, optional): number of walkers. Defaults to 4.
             nsteps (int, optional): number of steps. Defaults to 1000.
+            save_fn (str, optional): final destination of the HDF5 chain file.
+            local_scratch_dir (str, optional): local disk directory used to stage
+                the HDF5 backend while sampling, to avoid corrupting the chain
+                file on network filesystems. If None (default), the HDF5 backend
+                is written directly to `save_fn`.
 
         Returns:
             emcee.EnsembleSampler: emcee sampler object
@@ -192,11 +227,16 @@ class EmceeSampler(BaseSampler):
         initial = self.init_params(n=nwalkers) #+ 1e-4 * np.random.randn(nwalkers, ndim)
         log_prob_fn = self.log_probability_batch if vectorize else self.log_probability
         resume = (save_fn is not None) and os.path.exists(save_fn)
+        local_fn = None
         if save_fn is not None:
+            local_fn = self._get_local_backend_path(save_fn, local_scratch_dir)
             is_new_file = not os.path.exists(save_fn)
-            backend = emcee.backends.HDFBackend(save_fn)
+            if resume and not os.path.exists(local_fn):
+                self.logger.info(f"Copying existing chain from {save_fn} to local scratch {local_fn} before resuming.")
+                shutil.copy2(save_fn, local_fn)
+            backend = emcee.backends.HDFBackend(local_fn)
             if is_new_file:
-                self._save_metadata(save_fn)
+                self._save_metadata(local_fn)
             if resume:
                 initial = backend.get_last_sample()
                 self.logger.info(f"Resuming sampling from {backend.iteration} iterations.")
@@ -213,17 +253,21 @@ class EmceeSampler(BaseSampler):
         else:
             state = initial
         self.old_tau = np.inf
-        for sample in self.sampler.sample(state, iterations=niter, progress=False, store=True, thin_by=thin_by):
-            if self.sampler.iteration % check_every:
-                continue
-            converged, tau = self.check_convergence()
-            accept = 100 * np.mean(self.sampler.acceptance_fraction)
-            least_converged = 100 * np.max(np.abs(self.old_tau - tau) / tau)
-            self.logger.info(f"Iteration {self.sampler.iteration} / Acceptance rate {accept:.2f}% / Max. autocorr. {np.max(tau):.2f} / Least converged {least_converged:.2f}%")
-            if converged:
-                self.logger.info("Converged")
-                break            
-            self.old_tau = tau
+        try:
+            for sample in self.sampler.sample(state, iterations=niter, progress=False, store=True, thin_by=thin_by):
+                if self.sampler.iteration % check_every:
+                    continue
+                converged, tau = self.check_convergence()
+                accept = 100 * np.mean(self.sampler.acceptance_fraction)
+                least_converged = 100 * np.max(np.abs(self.old_tau - tau) / tau)
+                self.logger.info(f"Iteration {self.sampler.iteration} / Acceptance rate {accept:.2f}% / Max. autocorr. {np.max(tau):.2f} / Least converged {least_converged:.2f}%")
+                self._sync_backend(local_fn, save_fn)
+                if converged:
+                    self.logger.info("Converged")
+                    break
+                self.old_tau = tau
+        finally:
+            self._sync_backend(local_fn, save_fn)
         return self.sampler
 
     def check_convergence(self, stop_factor=100, relative_diff=0.01):
