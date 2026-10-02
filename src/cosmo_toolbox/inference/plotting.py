@@ -7,7 +7,7 @@ from matplotlib.ticker import MaxNLocator
 from cosmo_toolbox.inference.chain import Chain
 
 
-def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=None, labels=None, title=None, param_limits=empty_dict, save_fn=None, return_g=False):
+def plot_triangle(chains, bestfits='argmax', bestfits2=None, params=None, truths=None, colors=None, labels=None, title=None, param_limits=empty_dict, save_fn=None, return_g=False):
     if not isinstance(chains, list):
         chains = [chains]
 
@@ -16,6 +16,9 @@ def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=No
 
     if (not isinstance(bestfits, str)) and (not isinstance(bestfits, list)):
         bestfits = [bestfits for chain in chains]
+
+    if (not isinstance(bestfits2, str)) and (not isinstance(bestfits2, list)):
+            bestfits2 = [bestfits2 for chain in chains]
 
     params = chains[0].names if params is None else params
 
@@ -58,6 +61,10 @@ def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=No
             bestfit = chain.get_bestfit(stat=bestfits, names=params)
         elif isinstance(bestfits, list):
             bestfit = bestfits[k]
+        if isinstance(bestfits2, str):
+            bestfit2 = chain.get_bestfit(stat=bestfits2, names=params)
+        elif isinstance(bestfits2, list):
+            bestfit2 = bestfits2[k]
         print('bestfit', bestfit)
         if bestfit is not None:
             for i, param1 in enumerate(params):
@@ -66,6 +73,9 @@ def plot_triangle(chains, bestfits='argmax', params=None, truths=None, colors=No
                     if param1 != param2:
                         g.fig.axes[ax_idx].plot(bestfit[param1], bestfit[param2],
                                                 marker='*', color=colors[k], ms=6, mew=0.9, mfc='white', alpha=0.7)
+                        if bestfit2 is not None:
+                            g.fig.axes[ax_idx].plot(bestfit2[param1], bestfit2[param2],
+                                                    marker='v', color=colors[k], ms=6, mew=0.9, mfc='white', alpha=0.7)
                     if truths[k] is not None:
                         if param1 in list(truths[k].keys()):
                                 g.fig.axes[ax_idx].axvline(truths[k][param1], color=colors[k], lw=0.7, ls='--')

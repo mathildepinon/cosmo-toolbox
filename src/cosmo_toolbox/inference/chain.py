@@ -15,8 +15,15 @@ class Chain():
     """
     Class to read chains generated with sunbird's inference module.
     """
-    def __init__(self, data=None, discard=0, thin=1, nwalkers=None, derived=None):
+    def __init__(self, data=None, discard=None, thin=1, nwalkers=None, derived=None):
         self.logger = logging.getLogger(__name__)
+        if discard is None:
+            # Default to auto-discarding the burn-in recorded by the sampler
+            # (if any), so users don't have to know/re-derive it themselves.
+            # Still fully overridable by passing an explicit `discard`.
+            discard = data.get('n_burnin', 0) if data is not None else 0
+            if discard:
+                self.logger.info(f'Auto-discarding {discard} recorded burn-in steps.')
         if data['samples'].ndim > 2:
             samples = data['samples']
             nsteps, nwalkers, ndim = data['samples'].shape
@@ -91,6 +98,7 @@ class Chain():
                         "fixed_parameters": json.loads(meta.attrs["fixed_parameters"]),
                         "ranges": json.loads(meta.attrs["ranges"]),
                         "priors": json.loads(meta.attrs["priors"]),
+                        "n_burnin": int(meta.attrs.get("n_burnin", 0)),
                     }
             finally:
                 temporary_file.unlink(missing_ok=True)
@@ -98,9 +106,18 @@ class Chain():
                 data = chain_data
             elif chain_data["names"] != data["names"]:
                 raise ValueError("Chain backend files contain different parameters")
+            elif chain_data["n_burnin"] != data["n_burnin"]:
+                raise ValueError("Chain backend files have different recorded burn-in lengths")
 
         if any(samples.shape[0] != samples_by_chain[0].shape[0] for samples in samples_by_chain):
-            raise ValueError("Chain backend files have different iteration counts")
+            min_steps = min(samples.shape[0] for samples in samples_by_chain)
+            counts = [samples.shape[0] for samples in samples_by_chain]
+            logging.getLogger(__name__).info(
+                f"Chain backend files have different iteration counts {counts}; "
+                f"truncating all to the minimum ({min_steps})."
+            )
+            samples_by_chain = [samples[:min_steps] for samples in samples_by_chain]
+            logp_by_chain = [logp[:min_steps] for logp in logp_by_chain]
         data["samples"] = np.concatenate(samples_by_chain, axis=1)
         data["log_posterior"] = np.concatenate(logp_by_chain, axis=1)
         return Chain(data, **kwargs)
@@ -240,8 +257,10 @@ class Chain():
             names = self.names
         samples = {name: self.get_param(name) for name in names}
         if stat=='argmax':
-            max_posterior = self.samples[self.log_posterior.argmax()]
-            best_fit = {name: samples[name][max_posterior.argmax()] for name in names}
+            #print('sample shape', self.samples.shape)
+            #max_posterior = self.samples[self.log_posterior.argmax()]
+            #print('max_posterior shape', max_posterior.shape)
+            best_fit = {name: samples[name][self.log_posterior.argmax()] for name in names}
         elif stat=='mean':
             best_fit = {name: np.average(samples[name]) for name in names}
         best_fit.update(self.fixed_params)
@@ -364,7 +383,7 @@ class Chain():
                 ax[i].set_ylabel(r'$\Omega_b$')
             else:
                 ax[i].plot(plot_samples[:, :, i], alpha=10/self.nwalkers, c='C0')
-                ax[i].set_ylabel(self.labels[i])
+                ax[i].set_ylabel(self.labels[name])
             ax[i].set_xmargin(0)
         ax[i].set_xlabel('Iteration')
         plt.tight_layout()
