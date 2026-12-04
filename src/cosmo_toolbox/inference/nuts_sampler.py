@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import random
 import numpyro
+import numpyro.distributions as dist
 from numpyro.diagnostics import summary
 from numpyro.infer import MCMC, NUTS, init_to_median, init_to_uniform
 from numpyro.infer.util import log_density
@@ -42,7 +43,29 @@ class NutsSampler(BaseSampler):
         # data and precision are constants of the model: convert once, outside any traced code
         self.observation = jnp.asarray(observation)
         self.precision_matrix = jnp.asarray(precision_matrix)
-        self.free_priors = {name: dist for name, dist in priors.items() if name not in self.fixed_parameters}
+        self.free_priors = {name: prior for name, prior in priors.items() if name not in self.fixed_parameters}
+        self._h_model = self._find_conditional_hubble()
+
+    def _find_conditional_hubble(self):
+        """Theory model to use for sampling h conditionally on omega_baryon_h2, or None.
+
+        The emulator bound on omega_baryon = omega_baryon_h2 / h^2 couples the two parameters.
+        When both are free and h has a uniform prior, h is sampled inside the interval allowed
+        by that bound instead of being cut by a hard wall (see ``numpyro_model``).
+        """
+        if "omega_baryon_h2" not in self.free_priors or "hubble" not in self.free_priors:
+            return None
+        if not isinstance(self.free_priors["hubble"], dist.Uniform):
+            return None
+        for model in self.theory_model:
+            if hasattr(model, "hubble_interval"):
+                return model
+        return None
+
+    def _hubble_interval(self, omega_baryon_h2):
+        lo, hi = self._h_model.hubble_interval(omega_baryon_h2)
+        prior = self.free_priors["hubble"]
+        return jnp.maximum(lo, prior.low), jnp.minimum(hi, prior.high)
 
     def get_model_prediction(self, params):
         """Concatenate the predictions of all theory models. ``params`` is a dict of (traced) values."""
@@ -55,10 +78,20 @@ class NutsSampler(BaseSampler):
         and only the sampled values are traced.
         """
         params = dict(self.fixed_parameters)
-        for name, dist in self.free_priors.items():
-            params[name] = numpyro.sample(name, dist)
+        for name, prior in self.free_priors.items():
+            if self._h_model is not None and name == "hubble":
+                continue
+            params[name] = numpyro.sample(name, prior)
 
-        # hard wall outside the emulator's training bounds (same -inf as EmceeSampler)
+        if self._h_model is not None:
+            # h = lo + u (hi - lo) with u ~ U(0, 1) and [lo, hi] set by omega_baryon_h2, so the
+            # omega_baryon bound is never crossed. The factor is the Jacobian (hi - lo) of u -> h.
+            lo, hi = self._hubble_interval(params["omega_baryon_h2"])
+            u = numpyro.sample("hubble_u", dist.Uniform(0.0, 1.0))
+            numpyro.factor("hubble_jacobian", jnp.log(hi - lo))
+            params["hubble"] = numpyro.deterministic("hubble", lo + u * (hi - lo))
+
+        # safety net: hard wall outside the emulator's training bounds (same -inf as EmceeSampler)
         for i, model in enumerate(self.theory_model):
             if hasattr(model, 'in_bounds'):
                 numpyro.factor(f'bounds_{i}', jnp.where(model.in_bounds(params), 0.0, -jnp.inf))
@@ -149,11 +182,17 @@ class NutsSampler(BaseSampler):
         # NumPyro's potential energy includes unconstraining Jacobians.
         n_chains, n_draws = selected[names[0]].shape
         flat_params = {name: value.reshape(-1) for name, value in selected.items()}
-        log_prob = jax.jit(
-            lambda params: jax.lax.map(
-                lambda point: log_density(self.numpyro_model, (), {}, point)[0], params
-            )
-        )(flat_params)
+
+        def log_prob_point(point):
+            if self._h_model is None:
+                return log_density(self.numpyro_model, (), {}, point)[0]
+            # evaluate at the latent u, then remove the (hi - lo) Jacobian to get the physical density
+            lo, hi = self._hubble_interval(point["omega_baryon_h2"])
+            latent = {k: v for k, v in point.items() if k != "hubble"}
+            latent["hubble_u"] = (point["hubble"] - lo) / (hi - lo)
+            return log_density(self.numpyro_model, (), {}, latent)[0] - jnp.log(hi - lo)
+
+        log_prob = jax.jit(lambda params: jax.lax.map(log_prob_point, params))(flat_params)
         values = jnp.stack([selected[name] for name in names], axis=-1)
         values = np.asarray(jnp.swapaxes(values, 0, 1))
         log_prob = np.asarray(log_prob.reshape(n_chains, n_draws).T)
