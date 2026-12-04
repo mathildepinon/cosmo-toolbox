@@ -78,7 +78,7 @@ class EmceeSampler(BaseSampler):
             prediction.append(pred)
         prediction = np.concatenate(prediction, axis=-1)
         return prediction
-        
+
     def log_likelihood(self, theta):
         """Log likelihood function
 
@@ -208,7 +208,7 @@ class EmceeSampler(BaseSampler):
         raise ValueError(
             "init_method must be 'prior' or 'latin_hypercube'"
         )
-    
+
     def _get_local_backend_path(self, save_fn, local_scratch_dir):
         """Map a (possibly network-mounted) save_fn to a path on local scratch disk.
 
@@ -337,8 +337,12 @@ class EmceeSampler(BaseSampler):
                 convergence checks required before stopping, to avoid stopping
                 on a single noisy/lucky check. Defaults to 2.
             min_ess (float, optional): if given, additionally require the
-                effective sample size (``n_steps / max(tau)``) to reach this
-                value before declaring convergence.
+                effective sample size of the posterior mean to reach this
+                value before declaring convergence. It is estimated on the
+                walker-averaged time series of each ensemble (see
+                ``_walker_mean_ess``), i.e. it is comparable to the ESS
+                reported by NUTS. When set, it replaces the per-walker
+                autocorrelation-time criteria.
             initial_positions (array-like, optional): initial positions with
                 shape ``(nchains, nwalkers, ndim)``. For one chain,
                 ``(nwalkers, ndim)`` is also accepted.
@@ -637,13 +641,39 @@ class EmceeSampler(BaseSampler):
         discard = self._convergence_discard(self.sampler.iteration, n_burnin)
         tau = self.sampler.get_autocorr_time(discard=discard, tol=0)
         n_used = self.sampler.iteration - discard
-        cond1 = np.all(tau * stop_factor < n_used)
-        cond2 = np.all(np.abs(self.old_tau - tau) / tau < relative_diff)
-        ess = n_used / tau
         min_ess = getattr(self, "min_ess", None)
-        cond3 = True if min_ess is None else np.min(ess) >= min_ess
-        converged = bool(cond1 and cond2 and cond3)
+        if min_ess is None:
+            cond1 = np.all(tau * stop_factor < n_used)
+            cond2 = np.all(np.abs(self.old_tau - tau) / tau < relative_diff)
+            ess = n_used / tau
+            converged = bool(cond1 and cond2)
+        else:
+            ess = self._walker_mean_ess([self.sampler.get_chain(discard=discard)])
+            converged = bool(np.min(ess) >= min_ess)
         return converged, tau, ess
+
+    @staticmethod
+    def _walker_mean_ess(chains):
+        """Per-parameter ESS of the posterior mean, comparable to NUTS' ``n_eff``.
+
+        ``chains`` is a list of arrays ``(steps, walkers, ndim)``, one per
+        independent ensemble. Walkers of an ensemble are coupled, so the ESS is
+        estimated on the walker-averaged series (one per ensemble) with NumPyro's
+        estimator: ``MCSE^2 = var(walker mean) / ESS_mean`` and
+        ``ESS = var(theta) / MCSE^2``.
+        """
+        from numpyro.diagnostics import effective_sample_size
+        nsteps = min(len(c) for c in chains)
+        x = np.stack([c[-nsteps:] for c in chains])  # (ens, step, walker, ndim)
+        if nsteps < 4:
+            return np.zeros(x.shape[-1])
+        wmean = x.mean(axis=2)  # (ens, step, ndim)
+        ess_mean = np.atleast_1d(effective_sample_size(wmean))
+        var_theta = x.reshape(-1, x.shape[-1]).var(axis=0)
+        var_mean = wmean.reshape(-1, x.shape[-1]).var(axis=0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ess = np.where(var_mean > 0, ess_mean * var_theta / var_mean, np.inf)
+        return ess
 
     def check_gelman_rubin(self, convergence_crit=None):
         """Return convergence status and per-parameter ``R_hat - 1``.
@@ -664,23 +694,27 @@ class EmceeSampler(BaseSampler):
         min_ess = getattr(self, "min_ess", None)
 
         chain_samples = []
+        raw_chains = []
         ensembles_mixed = True
         for sampler in self.samplers:
             discard = self._convergence_discard(sampler.iteration, n_burnin)
             samples = sampler.get_chain(discard=discard)
+            raw_chains.append(samples)
             chain_samples.append(samples.reshape(-1, samples.shape[-1]))
             n_used = sampler.iteration - discard
             if n_used < 2:
                 ensembles_mixed = False
                 continue
-            tau = sampler.get_autocorr_time(discard=discard, tol=0)
-            ess = n_used / np.max(tau)
-            if np.any(tau * 100 >= n_used):
-                self.logger.info(f'Max autocorrelation time for ensemble is {np.max(tau)}, min effective sample size is {np.min(ess)}.')
-            ensembles_mixed &= bool(
-                np.all(tau * 100 < n_used)
-                and (min_ess is None or ess >= min_ess)
-            )
+            if min_ess is None:
+                tau = sampler.get_autocorr_time(discard=discard, tol=0)
+                ensembles_mixed &= bool(np.all(tau * 100 < n_used))
+        if min_ess is not None:
+            if min(len(c) for c in raw_chains) < 4:
+                ensembles_mixed = False
+            else:
+                ess = self._walker_mean_ess(raw_chains)
+                ensembles_mixed = bool(np.min(ess) >= min_ess)
+                self.logger.info(f'Walker-mean ESS (all ensembles): min {np.min(ess):.1f}, per parameter {np.round(ess, 1)}.')
         sample_count = min(len(chain) for chain in chain_samples)
         if sample_count < 2:
             return False, np.full(self.ndim, np.inf)

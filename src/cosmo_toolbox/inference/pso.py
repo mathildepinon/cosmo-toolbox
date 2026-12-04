@@ -4,8 +4,18 @@ import logging
 import numpy as np
 from typing import Dict, Optional
 from collections.abc import Iterable
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
 
 from bacco.inference.pso import global_PSO
+
+
+_FORK_PROFILER = None
+
+
+def _run_start(kwargs):
+    # Runs in a forked worker: the profiler (and its possibly unpicklable theory model) is inherited, not pickled.
+    return _FORK_PROFILER._minimize_one(**kwargs)
 
 
 class PSOProfiler:
@@ -130,7 +140,7 @@ class PSOProfiler:
             self.logger.info(f"$\\chi^2$ = {pso.swarm['val_bglobal']:.1f}")
         return pso
 
-    def minimize(self, niter=100, nstart=1, backup_fname=None, backup_frequency=10, vectorize=False, verbose=None, resume=True):
+    def minimize(self, niter=100, nstart=1, backup_fname=None, backup_frequency=10, vectorize=False, verbose=None, resume=True, parallel=False, nproc=None):
         """Run the PSO minimization, optionally from several independent swarms.
 
         Args:
@@ -144,6 +154,10 @@ class PSOProfiler:
             verbose (bool, optional): whether to log progress every iteration. Defaults to None (uses the logger level).
             resume (bool, optional): if `nstart == 1` and this instance already holds a swarm (e.g. after
                 `PSOProfiler.load`), continue optimizing it instead of starting a new one. Defaults to True.
+            parallel (bool, optional): if `nstart > 1`, run the independent swarms in parallel processes
+                (fork start method, Linux/macOS only). Beware of CPU oversubscription if `theory_model` is itself
+                multi-threaded. Defaults to False.
+            nproc (int, optional): number of worker processes when `parallel=True`. Defaults to `nstart`.
 
         Returns:
             list[dict]: one entry per swarm, each with `'bestfit'`, `'fval'` and the `global_PSO` object.
@@ -154,14 +168,29 @@ class PSOProfiler:
                 'instance came from PSOProfiler.load without them). Set them, e.g. via '
                 'set_theory_model, before calling minimize().'
             )
-        profiles = []
-        for i in range(nstart):
+        def start_kwargs(i):
             fname = backup_fname if nstart == 1 else backup_fname and f'{backup_fname}.{i}'
             initial_pso = self.pso if (resume and nstart == 1 and i == 0 and self.pso is not None) else None
-            pso = self._minimize_one(
+            return dict(
                 niter=niter, backup_fname=fname, backup_frequency=backup_frequency,
                 vectorize=vectorize, verbose=verbose, pso=initial_pso,
             )
+
+        if parallel and nstart > 1:
+            global _FORK_PROFILER
+            _FORK_PROFILER = self
+            nproc = min(nproc or nstart, nstart)
+            self.logger.info(f'Running {nstart} swarms in parallel on {nproc} processes.')
+            try:
+                with ProcessPoolExecutor(max_workers=nproc, mp_context=mp.get_context('fork')) as executor:
+                    psos = list(executor.map(_run_start, [start_kwargs(i) for i in range(nstart)]))
+            finally:
+                _FORK_PROFILER = None
+        else:
+            psos = [self._minimize_one(**start_kwargs(i)) for i in range(nstart)]
+
+        profiles = []
+        for i, pso in enumerate(psos):
             profiles.append({
                 'bestfit': dict(zip(self.varied_params, pso.swarm['pos_bglobal'])),
                 'fval': pso.swarm['val_bglobal'],

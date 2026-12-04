@@ -25,9 +25,9 @@ def hartlap(ndata, nrealizations):
     return correction
 
 
-def hartlap_sum(cov1, cov2, ndata, n1, n2):
-    """Hartlap-like correction to apply to the sum of two sample covariances, estimated from independent samples.
-    See appendix F of https://arxiv.org/pdf/2411.12021 for the case where one of the covariance is exact. Here we assume both covariances are estimated from a finite number of independent samples.
+def hartlap_sum(covs, ns, ndata):
+    """Hartlap-like correction to apply to the sum of N sample covariances, estimated from independent samples.
+    See appendix F of https://arxiv.org/pdf/2411.12021 for the case of two covariances,where one of the covariance is exact. Here we assume all covariances are estimated from a finite number of independent samples.
 
     Args:
         ndata (int): number of data points
@@ -36,26 +36,24 @@ def hartlap_sum(cov1, cov2, ndata, n1, n2):
     Returns:
         np.array: matrix correction to apply to the inverse covariance matrix
     """
-    cov_tot = cov1 + cov2
+    assert len(covs) == len(ns), "Each covariance must have an associated n."
+    cov_tot = np.sum(covs, axis=0)
     prec_tot = np.linalg.inv(cov_tot)
 
     # eq. (F.11) in https://arxiv.org/pdf/2411.12021
-    def get_D_matrix(cov, n): 
-        print('cov shape', cov.shape)
-        print('prec_tot shape', prec_tot.shape)
+    def get_D_matrix(cov, n):
         tmp = np.matmul(prec_tot, cov)
-        print('tmp shape', tmp.shape)
         trace = np.trace(tmp)
-        print('trace shape', trace.shape)
         A = trace * np.eye(ndata)
-        print('A shape', A.shape)
         B = A + tmp
         D = 1/(n-1) * np.matmul(tmp, B)
         return D
-    
-    D1 = get_D_matrix(cov1, n1)
-    D2 = get_D_matrix(cov2, n2)
-    D_tot = D1 + D2
+
+    D_tot = np.zeros((ndata, ndata))
+
+    for cov, n in zip(covs, ns):
+        D_tot += get_D_matrix(cov, n)
+
     return np.eye(ndata) - D_tot
 
 

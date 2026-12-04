@@ -1,4 +1,7 @@
+import os
+import time
 import numpy as np
+import h5py
 
 def get_group(snaplist_fn, z=0):
     """

@@ -1,0 +1,1 @@
+from .shame import create_shame

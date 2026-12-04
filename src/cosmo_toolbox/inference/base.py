@@ -88,7 +88,7 @@ class BasePrior:
     """
     Base class for loading priors from a YAML configuration file.
     """
-    def __init__(self, filename: Optional[str] = None, add_latex: bool = True):
+    def __init__(self, filename: Optional[str] = None, stats_module: str = 'scipy.stats', add_latex: bool = True):
         """        
         Parameters
         ----------
@@ -99,7 +99,6 @@ class BasePrior:
         add_latex : bool, optional
             Whether to add LaTeX formatting to the labels. Defaults to True
         """
-        stats_module = 'scipy.stats'
         if filename is None:
             filename = '/dipc/mpinon/png-priors/src/png_priors/inference/shame_priors.yaml'
         self.filename = filename 
@@ -140,6 +139,8 @@ class BasePrior:
                     prior['low'] = prior.pop('min')
                     prior['high'] = prior.pop('max')
                     prior['distribution'] = 'Uniform'
+            elif (prior['distribution'] == 'norm') and (stats_module == 'numpyro.distributions'):
+                prior['distribution'] = 'Normal'
             dist = getattr(importlib.import_module(stats_module), prior.pop("distribution"))
             priors[param_name] = dist(**prior)
         return priors
@@ -225,13 +226,9 @@ class BasePrior:
                 types[param_name] = None
         return types
     
-def get_priors(filename: Optional[str] = None):
+def get_priors(filename: Optional[str] = None, stats_module: str = 'scipy.stats'):
     """
     Return a dictionary of prior distributions, hard limits (ranges), and labels.
     """
-    priors, ranges, labels, types = {}, {}, {}, {}
-    priors.update(BasePrior(filename=filename).priors)
-    ranges.update(BasePrior(filename=filename).ranges)
-    labels.update(BasePrior(filename=filename).labels)
-    types.update(BasePrior(filename=filename).types)
-    return priors, ranges, labels, types
+    base_prior = BasePrior(filename=filename, stats_module=stats_module)
+    return base_prior.priors, base_prior.ranges, base_prior.labels, base_prior.types

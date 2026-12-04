@@ -37,7 +37,7 @@ class Chain():
         samples = samples[discard:][::thin]
         self.samples =  samples.reshape(-1, ndim)
         self.nwalkers = nwalkers
-        self.nsteps = nsteps
+        self.nsteps = samples.shape[0]
         self.ndim = ndim
         #print(self.samples.shape)
         #print('Number of unique samples', len(np.unique(self.samples[:, 0])))
@@ -53,6 +53,8 @@ class Chain():
         self.max_posterior = self.samples[self.log_posterior.argmax()]
         #self.markers = data['markers']
         self.labels = data['labels']
+        self.diagnostics = data.get('diagnostics')
+        self.metadata = data.get('metadata', {})
         self.bestfit = self.get_bestfit()
         self._derived = derived if derived is not None else {}
 
@@ -68,6 +70,13 @@ class Chain():
             dict: dictionary containing the chain.
         """
         filename = Path(filename)
+        if filename.exists() and h5py.is_hdf5(filename):
+            with h5py.File(filename, "r") as f:
+                if f.attrs.get("chain_format") == "cosmo_toolbox_nuts_v1":
+                    data = json.loads(f.attrs["metadata"])
+                    data["samples"] = f["samples"][:]
+                    data["log_posterior"] = f["log_posterior"][:]
+                    return self(data, **kwargs)
         chain_files = sorted(
             chain_file
             for chain_file in filename.parent.glob(f"{filename.name}.chain_*")
@@ -121,7 +130,7 @@ class Chain():
         data["samples"] = np.concatenate(samples_by_chain, axis=1)
         data["log_posterior"] = np.concatenate(logp_by_chain, axis=1)
         return Chain(data, **kwargs)
-    
+
     def to_getdist(self, params=None, **kwargs):
         """
         Convert data to a GetDist MCSamples object.
@@ -159,7 +168,7 @@ class Chain():
         # if add_derived:
         #     mcsamples = chain.add_derived_params(mcsamples)
         return mcsamples
-    
+
     def get_param(self, name):
         # sampled parameters
         if name in self.names:
@@ -172,11 +181,11 @@ class Chain():
         # derived
         elif name in self._derived:
             return self._derived[name](self)
-        
+
         else:
             raise ValueError(f'Parameter {name} not found in chain. If not sampled or fixed, you can add it as a derived parameter using `add_derived` method.')
 
-    
+
     # def add_derived_params(self, mcsamples):
     #     """
     #     Add derived parameters to a MCSamples object.
@@ -214,7 +223,7 @@ class Chain():
             array of shape ``self.samples.shape[0]``.
         """
         return self.get_param(name)
-    
+
     def add_derived(self, name, label=None, range=None):
         """
         Add derived parameters.
@@ -265,7 +274,7 @@ class Chain():
             best_fit = {name: np.average(samples[name]) for name in names}
         best_fit.update(self.fixed_params)
         return best_fit
-    
+
     def get_std(self, dist='posterior'):
         """
         Get the maximum a posterior point from a chain.
@@ -284,7 +293,7 @@ class Chain():
         std_vals = {key: val for key, val in zip(self.names, std_vals)}
         std_vals.update(self.fixed_params)
         return std_vals
-    
+
     def get_interval(self, param, nsigmas=1.):
         """
         Estimate n-sigma confidence interval(s).
@@ -372,18 +381,21 @@ class Chain():
         samples = self.samples.reshape(self.nsteps, self.nwalkers, self.ndim)
         if nwalkers is None:
             nwalkers = self.nwalkers
+        nwalkers = min(nwalkers, self.nwalkers)
         subset = np.random.choice(self.nwalkers, size=nwalkers, replace=False)
         plot_samples = samples[:, subset, :]
         fig, ax = plt.subplots(len(names), 1, figsize=(6, 1*len(names)))
+        ax = np.atleast_1d(ax)
+        alpha = min(1.0, 10 / self.nwalkers)
         for i, name in enumerate(names):
             if name=='omega_baryon':
                 omega_b_h2_idx = self.names.index('omega_baryon_h2')
                 hubble_idx = self.names.index('hubble')
-                ax[i].plot(plot_samples[:, :, omega_b_h2_idx]/plot_samples[:, :, hubble_idx]**2, alpha=10/self.nwalkers, c='C0')
+                ax[i].plot(plot_samples[:, :, omega_b_h2_idx]/plot_samples[:, :, hubble_idx]**2, alpha=alpha, c='C0')
                 ax[i].set_ylabel(r'$\Omega_b$')
             else:
-                ax[i].plot(plot_samples[:, :, i], alpha=10/self.nwalkers, c='C0')
-                ax[i].set_ylabel(self.labels[name])
+                ax[i].plot(plot_samples[:, :, self.names.index(name)], alpha=alpha, c='C0')
+                ax[i].set_ylabel(self.labels.get(name, name))
             ax[i].set_xmargin(0)
         ax[i].set_xlabel('Iteration')
         plt.tight_layout()

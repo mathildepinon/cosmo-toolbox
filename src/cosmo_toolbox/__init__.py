@@ -1,1 +1,1 @@
-from .inference import EmceeSampler, Chain, MinuitProfiler
+from .inference import EmceeSampler, NutsSampler, Chain, MinuitProfiler

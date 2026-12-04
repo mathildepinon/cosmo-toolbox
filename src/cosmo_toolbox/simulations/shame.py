@@ -13,7 +13,7 @@ def mass_function(mass, bins, boxsize, return_x=True):
         return vals/boxsize**3/bins_diff
     
 
-def create_shame(param, sim, num_mocks=4, old_beta=False, use_bias=True, GAB_nden_arr=[10**-4, 10**-2.25], SMF=None, fast=True, engine='python'):
+def create_shame(param, sim, num_mocks=4, old_beta=False, use_bias=True, GAB_nden_arr=[10**-4, 10**-2.25], SMF=None, fast=True, engine='python', seed=0):
     if isinstance(param, list):
         sigma_Mstell, _mergertime_factor, _fkP, _fkM, beta_lum  = param
     elif isinstance(param, dict):
@@ -42,10 +42,12 @@ def create_shame(param, sim, num_mocks=4, old_beta=False, use_bias=True, GAB_nde
     Mock_params["GAB_nden_arr"]           = GAB_nden_arr
     
     General_params = {}
-    if num_mocks > 1:  General_params['num_mocks']           = num_mocks
+    if num_mocks > 1:  
+        General_params['num_mocks']           = num_mocks
+        General_params['recicle_sham']        = {}
     General_params["LProp"]               = ['central','pos','halo_index','m200c','vel','infall_snap','vmax'] #,  , 'sdm_pos' # Lean Properties to load from the Simulation
     if use_bias: General_params["LProp"].append('bias')
-    General_params['seed']                = 0
+    General_params['seed']                = seed
     General_params['fast_SHAM']           = fast
     General_params['SHAM_engine']         = engine
     General_params["Mass_Lum_Function"]   = SMF
